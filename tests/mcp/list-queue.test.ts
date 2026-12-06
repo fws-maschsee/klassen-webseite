@@ -50,6 +50,10 @@ beforeAll(async () => {
 		`INSERT INTO list_outbound (message_id, recipient_email, status, error_message)
      VALUES (1, 'anna@example.org', 'error', '454 Throttling failure')`,
 	).run()
+	db.prepare(
+		`INSERT INTO list_rejections (list_address, reason, header_from, envelope_from, auth_result, subject)
+     VALUES ('alle', 'Diese Absenderadresse ist nicht berechtigt', 'fremd@example.org', 'bounce@example.net', 'From nicht authentisiert; mx.cloudflare.net: spf=pass', 'Werbung')`,
+	).run()
 	db.close()
 
 	buildMcpServer = (await import('../../src/server/mcp/server.ts'))
@@ -86,16 +90,31 @@ describe('Listenmails nachsehen und nachreichen', () => {
 		await client.close()
 	})
 
+	it('zeigt admin die abgelehnten Listenmails', async () => {
+		const client = await connect(['admin'])
+		const result = await client.callTool({
+			name: 'list_rejected_list_mails',
+			arguments: {},
+		})
+		expect(result.isError).toBeFalsy()
+		const text = textOf(result)
+		expect(text).toContain('fremd@example.org')
+		expect(text).toContain('bounce@example.net')
+		expect(text).toContain('nicht authentisiert')
+		await client.close()
+	})
+
 	it('verweigert mitglied beides — Adressen und Wiederholung', async () => {
 		const client = await connect(['mitglied'])
 		for (const name of [
 			'get_list_message',
 			'list_list_messages',
+			'list_rejected_list_mails',
 			'retry_failed_list_sends',
 		]) {
 			const result = await client.callTool({
 				name,
-				arguments: name === 'list_list_messages' ? {} : { id: 1 },
+				arguments: name.startsWith('list_') ? {} : { id: 1 },
 			})
 			expect(result.isError, name).toBe(true)
 			expect(textOf(result)).toContain('admin')

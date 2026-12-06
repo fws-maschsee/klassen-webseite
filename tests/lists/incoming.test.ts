@@ -317,6 +317,148 @@ describe('Berechtigung', () => {
 	})
 })
 
+const rejections = () =>
+	db
+		.prepare<
+			[],
+			{
+				list_address: string
+				reason: string
+				header_from: string | null
+				envelope_from: string
+				auth_result: string
+				subject: string | null
+			}
+		>('SELECT * FROM list_rejections ORDER BY id')
+		.all()
+
+describe('Absender: DKIM-bestätigter From vor dem Envelope (SES und andere VERP-Absender)', () => {
+	const SES_ENVELOPE =
+		'010701a1e62385e0-ffd793df-d2a2-432a-9fd8-a8bde1665777-000000@eu-central-1.amazonses.com'
+
+	const deliverRaw = async (
+		raw: Buffer,
+		envelopeFrom: string,
+		resolveTxt: ResolveTxt = fixtureDns,
+	) => {
+		const result = await handleIncomingListMail(
+			raw,
+			{ listName: 'eltern', envelopeFrom, resolveTxt },
+			db,
+		)
+		for (;;) {
+			const batch = await processListBatch({ db, transport })
+			if (batch.kind !== 'batch_done') break
+		}
+		return result
+	}
+
+	const listeOeffnen = () =>
+		upsertMailingList(
+			{
+				address: 'eltern',
+				label: 'Eltern',
+				recipient_groups: ['eltern'],
+				poster_policy: 'offen',
+				subject_prefix: '[Eltern]',
+				reply_mode: 'sender',
+			},
+			db,
+		)
+
+	test('offene Liste: SES-Mail wird im Namen des From verteilt, nicht der Bounce-Adresse', async () => {
+		listeOeffnen()
+		const result = await deliverRaw(
+			dkimFixture('rsa-relaxed.eml'),
+			SES_ENVELOPE,
+		)
+		expect(result.kind).toBe('enqueued')
+		expect(sent.length).toBeGreaterThan(0)
+		expect(sent[0]?.from).toContain('Vera Beispiel')
+		expect(
+			sent.map((m) => `${m.from} ${m.replyTo ?? ''}`).join(),
+		).not.toContain('amazonses')
+		// Der bestätigte Absender ist auch der, dessen Opt-out der eigenen Kopie greift.
+		expect(sent.map((s) => s.to)).not.toContain('vera@example.org')
+	})
+
+	test('offene Liste ohne gültige DKIM-Signatur: wie früher der Envelope', async () => {
+		listeOeffnen()
+		const result = await deliver({
+			envelopeFrom: SES_ENVELOPE,
+			headerFrom: 'Vera Beispiel <vera@example.org>',
+			messageId: '<ohne-dkim-offen@example.org>',
+		})
+		expect(result.kind).toBe('enqueued')
+		expect(rejections()).toHaveLength(0)
+	})
+
+	test('offene Liste: DNS-Störung fällt auf den berechtigten Envelope zurück statt 503', async () => {
+		listeOeffnen()
+		const result = await deliverRaw(
+			dkimFixture('ed25519.eml'),
+			SES_ENVELOPE,
+			async () => {
+				throw Object.assign(new Error('timeout'), { code: 'ETIMEOUT' })
+			},
+		)
+		expect(result.kind).toBe('enqueued')
+	})
+
+	test('gefälschter From wird abgelehnt und mit DKIM-Ergebnis protokolliert', async () => {
+		const result = await deliver({
+			envelopeFrom: 'bounce-123@mailer.example.net',
+			headerFrom: 'Vera Beispiel <vera@example.org>',
+			subject: 'Gefälscht',
+			messageId: '<forged-1@example.net>',
+		})
+		expect(result).toMatchObject({ kind: 'rejected' })
+		expect(sent).toHaveLength(0)
+		expect(rejections()).toEqual([
+			expect.objectContaining({
+				list_address: 'eltern',
+				reason: expect.stringContaining('nicht berechtigt'),
+				header_from: 'vera@example.org',
+				envelope_from: 'bounce-123@mailer.example.net',
+				auth_result: expect.stringContaining('DKIM fail: keine DKIM-Signatur'),
+				subject: 'Gefälscht',
+			}),
+		])
+	})
+
+	test('weder From noch Envelope berechtigt: protokolliert ohne DKIM-Abfrage', async () => {
+		let abfragen = 0
+		const raw = rawMail({
+			Subject: 'x',
+			From: 'fremd@example.net',
+			'Message-ID': '<fremd@example.net>',
+		})
+		const result = await deliverRaw(raw, 'fremd@example.net', async () => {
+			abfragen++
+			return []
+		})
+		expect(result).toMatchObject({ kind: 'rejected' })
+		expect(abfragen).toBe(0)
+		expect(rejections()[0]?.auth_result).toContain('From nicht berechtigt')
+	})
+
+	test('abgelehnte Mail an eine deaktivierte Liste wird ebenfalls protokolliert', async () => {
+		upsertMailingList(
+			{
+				address: 'eltern',
+				label: 'Eltern',
+				recipient_groups: ['eltern'],
+				poster_groups: ['elternvertretung'],
+				poster_policy: 'eingeschraenkt',
+				aktiv: false,
+			},
+			db,
+		)
+		await deliver({ messageId: '<aus@example.org>' })
+		expect(rejections()[0]?.reason).toContain('deaktiviert')
+	})
+})
+
 describe('Schleifenschutz (angenommen, aber nicht verteilt)', () => {
 	test('bereits gelistete Mail wird nicht erneut verteilt', async () => {
 		const result = await deliver({

@@ -1533,12 +1533,20 @@ schon, wird nichts angefügt.
 
 ## Wer darf auf eine Liste schreiben: Envelope oder DKIM-bestätigter `From:`
 
-Geprüft wird zuerst der Envelope-Absender (`MAIL FROM`). Ist der nicht
-berechtigt, zählt die Adresse aus dem `From:`-Header, aber **nur** mit einer
-gültigen DKIM-Signatur genau ihrer Domain. Ohne diesen zweiten Weg scheiterten
-alle, die über einen Dienst mit eigener Bounce-Domain senden (Amazon SES,
-VERP): Ihr Envelope ist eine Adresse wie `0107…@eu-central-1.amazonses.com`,
-die in keiner Gruppe steht.
+Berechtigt und als Absender verteilt wird zuerst die Adresse aus dem
+`From:`-Header — die, die der Mensch im Mailprogramm sieht —, aber **nur** mit
+einer gültigen DKIM-Signatur genau ihrer Domain. Sonst gilt wie früher der
+Envelope-Absender (`MAIL FROM`). Sind `From:` und Envelope gleich (web.de, GMX
+u. a.), entfällt die DKIM-Prüfung.
+
+Warum der `From:` zuerst: Wer über einen Dienst mit eigener Bounce-Domain sendet
+(Amazon SES, VERP), hat als Envelope eine Adresse wie
+`0107…@eu-central-1.amazonses.com`. Auf geschlossenen Listen steht die in keiner
+Gruppe (`5.7.1 … nicht berechtigt`), auf offenen Listen wurde die Mail als
+„`0107…@eu-central-1.amazonses.com` via Liste" verteilt. Der bestätigte
+`From:` ist der, in dessen Namen verteilt wird („… via Liste", Fuß-Link,
+Opt-out der eigenen Kopie). Scheitert DKIM, der Envelope ist aber berechtigt,
+wird wie früher im Namen des Envelopes verteilt.
 
 Die App prüft DKIM selbst (`src/lib/lists/dkim.ts`, Schlüssel per DNS) und
 verlässt sich **nicht** auf `Authentication-Results` von Cloudflare. Laut
@@ -1557,14 +1565,16 @@ Die Regeln:
 - Genau ein `From:`-Header: DKIM signiert den untersten, Mailprogramme zeigen
   den obersten.
 - DNS-Störung → `503`, der Dispatcher stellt später erneut zu, statt den
-  Absender abzuweisen.
+  Absender abzuweisen (außer der Envelope ist selbst berechtigt).
 
 Was das nicht verhindert: Wer eine echte, signierte Mail eines Mitglieds hat,
 kann sie unverändert erneut an eine Liste schicken (DKIM-Replay). Innerhalb
 derselben Liste fängt das die Idempotenz über die Message-ID ab.
 
-Jede Ablehnung schreibt die App mit Envelope, `From:` und Grund als
-`[lists/incoming] Absender abgewiesen` ins Log.
+Jede Ablehnung steht als `[lists/incoming] abgelehnt {…}` im Log (Liste,
+Grund, `From:`, Envelope, Ergebnis der DKIM-Prüfung) und in der Tabelle
+`list_rejections` (90 Tage). Listen-Admins sehen sie über das MCP-Werkzeug
+`list_rejected_list_mails`.
 
 Die Testmails in `tests/fixtures/dkim/` sind mit dkimpy signiert, also einer
 unabhängigen Implementierung; der private Schlüssel ist nicht gespeichert.
@@ -1589,7 +1599,7 @@ hatte:
 
 | Frage | Werkzeug |
 | --- | --- |
-| Ist meine Mail an den Verteiler überhaupt angekommen? | `list_list_messages` — steht sie nicht drin, hat die App sie nie angenommen; dann in die Logs des Cloudflare-Workers schauen |
+| Ist meine Mail an den Verteiler überhaupt angekommen? | `list_list_messages` — steht sie nicht drin, hat die App sie nie angenommen; `list_rejected_list_mails` zeigt, ob und warum sie abgewiesen wurde, sonst in die Logs des Cloudflare-Workers schauen |
 | Was ist aus ihr geworden, Empfänger für Empfänger? | `get_list_message` — Status und Fehlermeldung je Zustellung |
 | Gescheiterte Zustellungen nachreichen | `retry_failed_list_sends` — setzt genau die `error`-Zeilen auf `queued` zurück, erfolgreich Belieferte bleiben unangetastet |
 

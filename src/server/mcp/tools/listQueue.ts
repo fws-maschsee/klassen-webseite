@@ -5,6 +5,7 @@ import {
 	recentListMessages,
 	requeueListErrors,
 } from '../../../lib/db/listQueue.ts'
+import { recentListRejections } from '../../../lib/db/listRejections.ts'
 import type { McpAuth } from '../guard.ts'
 import { registerPersonalDataTool, registerWriteTool } from '../guard.ts'
 
@@ -56,6 +57,26 @@ export const registerListQueueTools = (
 			}
 			return { content: [{ type: 'text', text: toJson(status) }] }
 		},
+	)
+
+	registerPersonalDataTool(
+		server,
+		auth,
+		'list_rejected_list_mails',
+		{
+			title: 'Abgelehnte Listenmails auflisten',
+			description:
+				'Mails, die ein Verteiler abgewiesen hat (der Absender bekam einen Bounce), neueste zuerst, hoechstens 90 Tage zurueck: Liste, Grund, From-Header, Envelope-Absender, Ergebnis der Absenderpruefung (eigene DKIM-Pruefung des From), Betreff. Das ist die Antwort auf "warum kam meine Mail nicht an?", wenn sie in list_list_messages fehlt. Berechtigt wird der From-Header, wenn eine gueltige DKIM-Signatur genau seiner Domain ihn bestaetigt, sonst der Envelope-Absender.',
+			inputSchema: { limit: z.number().int().min(1).max(200).optional() },
+		},
+		({ limit }) => ({
+			content: [
+				{
+					type: 'text',
+					text: toJson({ rejections: recentListRejections(limit) }),
+				},
+			],
+		}),
 	)
 
 	registerWriteTool(

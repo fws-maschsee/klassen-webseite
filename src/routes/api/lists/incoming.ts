@@ -29,6 +29,9 @@ export const POST: APIRoute = async ({ request }) => {
 
 	const limit = maxBytes()
 	if (rawBody.length > limit) {
+		console.warn(
+			`[lists/incoming] abgelehnt ${JSON.stringify({ list, reason: 'zu groß', bytes: rawBody.length, envelope_from: envelopeFrom })}`,
+		)
 		return Response.json(
 			{
 				reason: `Nachricht zu groß (${megabytes(rawBody.length)} MB, erlaubt sind ${megabytes(limit)} MB). Bitte große Anhänge verlinken statt anhängen.`,

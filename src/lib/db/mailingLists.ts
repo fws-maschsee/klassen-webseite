@@ -229,7 +229,7 @@ export const resolveAllowedSenders = (
 	return allowed
 }
 
-// Aufrufer übergeben den Envelope oder einen per DMARC bestätigten From-Header, nie den ungeprüften From-Header.
+// Aufrufer übergeben den Envelope oder einen per DKIM bestätigten From-Header (lists/incoming.ts), nie den ungeprüften From-Header.
 export const isSenderAllowed = (
 	list: MailingListRow,
 	fromEmail: string,
